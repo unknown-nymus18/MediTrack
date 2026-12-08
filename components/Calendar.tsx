@@ -1,34 +1,28 @@
 import { useMemo, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
-/* ---------- Types ---------- */
-
 export type MarkedDates = {
-  // key format: 'YYYY-MM-DD'
   [date: string]: { dotColor?: string; disabled?: boolean };
 };
 
 export type CalendarProps = {
-  /** Currently selected date (controlled). */
   selectedDate?: Date | null;
-  /** Called when the user taps a day. */
+
   onSelectDate?: (date: Date) => void;
-  /** Month shown first. Defaults to selectedDate or today. */
+
   initialMonth?: Date;
-  /** Earliest / latest selectable dates. */
+
   minDate?: Date;
   maxDate?: Date;
-  /** Days with a dot underneath (events) or disabled. */
+
   markedDates?: MarkedDates;
-  /** 0 = Sunday, 1 = Monday. */
+
   firstDayOfWeek?: 0 | 1;
-  /** Accent colour for selection and today. */
+
   accentColor?: string;
-  /** Called whenever the visible month changes. */
+
   onMonthChange?: (month: Date) => void;
 };
-
-/* ---------- Date helpers ---------- */
 
 const MONTHS = [
   "January",
@@ -62,7 +56,6 @@ export const toKey = (d: Date) => {
   return `${d.getFullYear()}-${m}-${day}`;
 };
 
-/** Always returns 42 cells (6 weeks) so the grid height never jumps. */
 function buildMonthGrid(year: number, month: number, firstDayOfWeek: 0 | 1) {
   const firstOfMonth = new Date(year, month, 1);
   const offset = (firstOfMonth.getDay() - firstDayOfWeek + 7) % 7;
@@ -77,8 +70,6 @@ function buildMonthGrid(year: number, month: number, firstDayOfWeek: 0 | 1) {
     return { date, inMonth: date.getMonth() === month };
   });
 }
-
-/* ---------- Component ---------- */
 
 export default function Calendar({
   selectedDate = null,
@@ -231,8 +222,6 @@ export default function Calendar({
     </View>
   );
 }
-
-/* ---------- Styles ---------- */
 
 const styles = StyleSheet.create({
   container: {
