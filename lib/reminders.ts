@@ -2,8 +2,11 @@ import * as Notifications from "expo-notifications";
 import Storage from "expo-sqlite/kv-store";
 import { Alert, Platform } from "react-native";
 import {
+  addDays,
   fromDateKey,
   getStatus,
+  isScheduledOn,
+  startOfDay,
   type Frequency,
   type Medication,
 } from "./medications";
@@ -27,7 +30,6 @@ const WINDOW_DAYS = 14;
 // iOS keeps at most 64 pending local notifications per app; stay below it.
 const MAX_SCHEDULED = 60;
 const EXACT_ALARM_ASKED_KEY = "exactAlarmPromptShown";
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 const isSupported = Platform.OS === "ios" || Platform.OS === "android";
 
@@ -74,6 +76,12 @@ function isGranted(status: Notifications.NotificationPermissionsStatus) {
     ios === Notifications.IosAuthorizationStatus.PROVISIONAL ||
     ios === Notifications.IosAuthorizationStatus.EPHEMERAL
   );
+}
+
+/** Whether reminders can be shown, without asking. */
+export async function hasNotificationPermission(): Promise<boolean> {
+  if (!isSupported) return false;
+  return isGranted(await Notifications.getPermissionsAsync());
 }
 
 /** Returns whether reminders can be shown, asking the user if needed. */
@@ -130,31 +138,6 @@ type Planned = {
   at?: number;
 };
 
-function startOfDay(date: Date) {
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate());
-}
-
-function addDays(date: Date, days: number) {
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
-}
-
-function daysBetween(a: Date, b: Date) {
-  return Math.round((b.getTime() - a.getTime()) / DAY_MS);
-}
-
-function occursOn(medication: Medication, day: Date, start: Date) {
-  switch (medication.frequency) {
-    case "Every other day":
-      return daysBetween(start, day) % 2 === 0;
-    case "Weekly":
-      return day.getDay() === start.getDay();
-    case "As needed":
-      return false;
-    default:
-      return true;
-  }
-}
-
 function plan(medications: Medication[], now: Date): Planned[] {
   const today = startOfDay(now);
   const repeating: Planned[] = [];
@@ -201,8 +184,7 @@ function plan(medications: Medication[], now: Date): Planned[] {
 
     for (let offset = 0; offset <= WINDOW_DAYS; offset++) {
       const day = addDays(today, offset);
-      if (day < start || (end && day > end)) continue;
-      if (!occursOn(medication, day, start)) continue;
+      if (!isScheduledOn(medication, day)) continue;
 
       for (const { hour, minute } of medication.times) {
         const at = new Date(day);

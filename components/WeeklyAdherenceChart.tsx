@@ -1,9 +1,15 @@
 import { colors } from "@/constants/Colors";
-import type { DayAdherence } from "@/constants/mockData";
 import { useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
 const theme = colors.light;
+
+export type DayAdherence = {
+  /** Monday-first label. */
+  day: "Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat" | "Sun";
+  taken: number;
+  scheduled: number;
+};
 
 const PLOT_HEIGHT = 96;
 const MIN_BAR_HEIGHT = 4; // keep a 0% day visible as a stub on the baseline

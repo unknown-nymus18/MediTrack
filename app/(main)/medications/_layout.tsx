@@ -17,7 +17,7 @@ export default function MedicationsLayout() {
       <Stack.Screen name="add-medication" options={{ headerShown: false }} />
       <Stack.Screen
         name="medication-details"
-        options={{ title: "Medication Details", headerBackTitle: "Back" }}
+        options={{ headerShown: false }}
       />
     </Stack>
   );

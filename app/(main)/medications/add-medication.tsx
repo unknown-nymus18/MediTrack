@@ -3,16 +3,19 @@ import { Ionicons } from "@expo/vector-icons";
 import DateTimePicker, {
   DateTimePickerAndroid,
 } from "@react-native-community/datetimepicker";
-import { router, type Href } from "expo-router";
+import { router, useLocalSearchParams, type Href } from "expo-router";
 import { useBottomTabBarHeight } from "expo-router/tabs";
 import {
   addMedication,
   FREQUENCIES,
+  fromDateKey,
   getMedications,
   MEDICATION_TYPES,
   timesPerDay,
   toDateKey,
   UNITS,
+  updateMedication,
+  type DoseTime,
   type Frequency,
   type MedicationType,
 } from "@/lib/medications";
@@ -362,22 +365,50 @@ function EndDateField({
   );
 }
 
+function toDate({ hour, minute }: DoseTime) {
+  const d = new Date();
+  d.setHours(hour, minute, 0, 0);
+  return d;
+}
+
 // ---- Screen -----------------------------------------------------------------
 
+/** Adds a medication, or edits one when opened with an `id` param. */
 export default function AddMedication() {
   const tabBarHeight = useBottomTabBarHeight();
-  const [name, setName] = useState("");
-  const [type, setType] = useState<MedicationType>("Tablet");
-  const [dosage, setDosage] = useState("");
-  const [frequency, setFrequency] = useState<Frequency>("Once daily");
-  const [times, setTimes] = useState(() => defaultTimes(1));
+  const { id } = useLocalSearchParams<{ id?: string }>();
+  // Read once: the form keeps its own state while editing.
+  const [existing] = useState(() =>
+    id ? getMedications().find((m) => m.id === id) : undefined,
+  );
+  const isEditing = existing !== undefined;
+
+  const [name, setName] = useState(existing?.name ?? "");
+  const [type, setType] = useState<MedicationType>(existing?.form ?? "Tablet");
+  const [dosage, setDosage] = useState(existing?.dosage ?? "");
+  const [frequency, setFrequency] = useState<Frequency>(
+    existing?.frequency ?? "Once daily",
+  );
+  const [times, setTimes] = useState(() =>
+    existing ? existing.times.map(toDate) : defaultTimes(1),
+  );
   const [saving, setSaving] = useState(false);
-  const [startDate, setStartDate] = useState(() => new Date());
-  const [endDate, setEndDate] = useState<Date | null>(null);
-  const [instructions, setInstructions] = useState("");
-  const [clinician, setClinician] = useState("");
-  const [quantity, setQuantity] = useState("");
-  const [refillThreshold, setRefillThreshold] = useState("");
+  const [startDate, setStartDate] = useState(() =>
+    existing ? fromDateKey(existing.startDate) : new Date(),
+  );
+  const [endDate, setEndDate] = useState<Date | null>(() =>
+    existing?.endDate ? fromDateKey(existing.endDate) : null,
+  );
+  const [instructions, setInstructions] = useState(
+    existing?.instructions ?? "",
+  );
+  const [clinician, setClinician] = useState(existing?.clinician ?? "");
+  const [quantity, setQuantity] = useState(
+    existing?.quantity != null ? String(existing.quantity) : "",
+  );
+  const [refillThreshold, setRefillThreshold] = useState(
+    existing?.refillThreshold != null ? String(existing.refillThreshold) : "",
+  );
 
   const unit = UNITS[type];
   const canSave = name.trim().length > 0 && dosage.trim().length > 0 && !saving;
@@ -426,7 +457,7 @@ export default function AddMedication() {
     }
     setSaving(true);
     try {
-      addMedication({
+      const values = {
         name: name.trim(),
         form: type,
         dosage: dosage.trim(),
@@ -441,7 +472,9 @@ export default function AddMedication() {
         clinician: clinician.trim(),
         quantity: quantity ? Number(quantity) : null,
         refillThreshold: refillThreshold ? Number(refillThreshold) : null,
-      });
+      };
+      if (existing) updateMedication(existing.id, values);
+      else addMedication(values);
     } catch (error) {
       console.warn("Could not save medication", error);
       Alert.alert("Couldn't save", "Something went wrong. Please try again.");
@@ -491,9 +524,13 @@ export default function AddMedication() {
             <Text style={styles.backText}>‹ Back</Text>
           </Pressable>
 
-          <Text style={styles.title}>Add medication</Text>
+          <Text style={styles.title}>
+            {isEditing ? "Edit medication" : "Add medication"}
+          </Text>
           <Text style={styles.subtitle}>
-            Enter the instructions on your prescription.
+            {isEditing
+              ? "Keep it in line with your current prescription."
+              : "Enter the instructions on your prescription."}
           </Text>
 
           <TextField
@@ -609,7 +646,9 @@ export default function AddMedication() {
             accessibilityRole="button"
             accessibilityState={{ disabled: !canSave }}
           >
-            <Text style={styles.saveText}>Save Medication</Text>
+            <Text style={styles.saveText}>
+              {isEditing ? "Save Changes" : "Save Medication"}
+            </Text>
           </Pressable>
 
           <Pressable

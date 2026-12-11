@@ -3,11 +3,23 @@ import HistoryCalendar, {
   dayKey,
 } from "@/components/HistoryCalendar";
 import { colors } from "@/constants/Colors";
+import { mockUser } from "@/constants/mockData";
 import {
-  getMockDoseHistory,
-  type DoseRecord,
-  type RecordStatus,
-} from "@/constants/mockData";
+  getDoseStatus,
+  isOutcome,
+  useDoseLogs,
+  useNow,
+  type DoseLog,
+  type DoseStatus,
+  type OutcomeStatus,
+} from "@/lib/doses";
+import {
+  fromDateKey,
+  getDosesForDay,
+  splitDosage,
+  useMedications,
+  type ScheduledDose,
+} from "@/lib/medications";
 import { Ionicons } from "@expo/vector-icons";
 import { Image } from "expo-image";
 import { router, type Href } from "expo-router";
@@ -29,16 +41,18 @@ const lh = (fontSize: number) => Math.round(fontSize * LINE_HEIGHT * 100) / 100;
 const ALL = "all";
 
 // A day is shown by its worst outcome: missed > skipped > taken.
-const SEVERITY: Record<RecordStatus, number> = {
+const SEVERITY: Record<OutcomeStatus, number> = {
   taken: 0,
   skipped: 1,
   missed: 2,
 };
 
-const STATUS_LABEL: Record<RecordStatus, string> = {
+const STATUS_LABEL: Record<DoseStatus, string> = {
   taken: "Taken",
   skipped: "Skipped",
   missed: "Missed",
+  due: "Due now",
+  upcoming: "Upcoming",
 };
 
 function formatTime(date: Date) {
@@ -122,42 +136,59 @@ function MedicationFilter({
 
 // ---- Record card ------------------------------------------------------------
 
-function RecordCard({ record }: { record: DoseRecord }) {
-  const recorded = record.recordedAt
-    ? `Recorded ${formatTime(record.recordedAt)}`
-    : "Not recorded";
-  const footer = record.recordedBy
-    ? `${STATUS_LABEL[record.status]} · Recorded by ${record.recordedBy}`
-    : `${STATUS_LABEL[record.status]} · No dose recorded`;
+function RecordCard({
+  dose,
+  status,
+  log,
+}: {
+  dose: ScheduledDose;
+  status: DoseStatus;
+  log: DoseLog | undefined;
+}) {
+  const { medication } = dose;
+  const { strength } = splitDosage(medication.dosage);
+  const title = strength ? `${medication.name} · ${strength}` : medication.name;
+
+  const recorded = log
+    ? `Recorded ${formatTime(log.recordedAt)}`
+    : status === "missed"
+      ? "Not recorded"
+      : status === "due"
+        ? "Due now"
+        : "Not yet due";
+  const footer = log
+    ? `${STATUS_LABEL[status]} · Recorded by ${mockUser.firstName}`
+    : status === "missed"
+      ? "Missed · No dose recorded"
+      : STATUS_LABEL[status];
 
   return (
     <Pressable
       onPress={() =>
         router.push({
           pathname: "/medications/medication-details",
-          params: { id: record.medicationId },
+          params: { id: medication.id },
         })
       }
       style={({ pressed }) => [styles.card, pressed && styles.pressed]}
       accessibilityRole="button"
-      accessibilityLabel={`${record.name} ${record.strength}. Scheduled ${formatTime(
-        record.scheduledAt,
+      accessibilityLabel={`${title}. Scheduled ${formatTime(
+        dose.at,
       )}. ${recorded}. ${footer}. View medication`}
     >
-      <Text style={styles.cardTitle}>
-        {record.name} · {record.strength}
-      </Text>
+      <Text style={styles.cardTitle}>{title}</Text>
       <Text style={styles.cardDetail}>
-        Scheduled {formatTime(record.scheduledAt)} · {recorded}
+        Scheduled {formatTime(dose.at)} · {recorded}
       </Text>
       <View style={styles.divider} />
       <View style={styles.cardFooter}>
         <Text
           style={[
             styles.cardStatus,
-            record.status !== "taken" && {
-              color: STATUS_COLORS[record.status].text,
+            (status === "missed" || status === "skipped") && {
+              color: STATUS_COLORS[status].text,
             },
+            (status === "upcoming" || status === "due") && styles.statusPending,
           ]}
         >
           {footer}
@@ -176,55 +207,75 @@ function RecordCard({ record }: { record: DoseRecord }) {
 
 export default function History() {
   const tabBarHeight = useBottomTabBarHeight();
+  const now = useNow();
+  const medications = useMedications();
+  const logs = useDoseLogs();
 
-  const [now] = useState(() => new Date());
-  const history = useMemo(() => getMockDoseHistory(now), [now]);
-  const firstRecord = history[0]?.scheduledAt;
+  const [filterId, setFilterId] = useState<string>(ALL);
+  const [selectedDate, setSelectedDate] = useState(() => new Date());
+  const [month, setMonth] = useState(() => new Date());
 
-  const [medicationId, setMedicationId] = useState<string>(ALL);
-  const [selectedDate, setSelectedDate] = useState(now);
-  const [month, setMonth] = useState(now);
+  // Fall back to all medications if the filtered one was deleted.
+  const medicationId = medications.some((m) => m.id === filterId)
+    ? filterId
+    : ALL;
 
-  const filterOptions = useMemo(() => {
-    const seen = new Map<string, string>();
-    history.forEach((r) => seen.set(r.medicationId, r.name));
-    return [
-      { id: ALL, label: "All medications" },
-      ...[...seen].map(([id, label]) => ({ id, label })),
-    ];
-  }, [history]);
+  const filterOptions = [
+    { id: ALL, label: "All medications" },
+    ...medications.map((m) => ({ id: m.id, label: m.name })),
+  ];
 
-  const filtered = useMemo(
+  const scoped = useMemo(
     () =>
       medicationId === ALL
-        ? history
-        : history.filter((r) => r.medicationId === medicationId),
-    [history, medicationId],
+        ? medications
+        : medications.filter((m) => m.id === medicationId),
+    [medications, medicationId],
   );
 
+  // History can't start before the earliest start date.
+  const firstDay = useMemo(() => {
+    const starts = scoped.map((m) => fromDateKey(m.startDate).getTime());
+    return starts.length > 0 ? new Date(Math.min(...starts)) : undefined;
+  }, [scoped]);
+
+  // Worst outcome of each past day in the visible month.
+  const year = month.getFullYear();
+  const monthIndex = month.getMonth();
   const dayStatus = useMemo(() => {
-    const result: Record<string, RecordStatus> = {};
-    filtered.forEach((r) => {
-      const key = dayKey(r.scheduledAt);
-      const current = result[key];
-      if (!current || SEVERITY[r.status] > SEVERITY[current]) {
-        result[key] = r.status;
+    const result: Record<string, OutcomeStatus> = {};
+    const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+    for (let d = 1; d <= daysInMonth; d++) {
+      const day = new Date(year, monthIndex, d);
+      if (day > now) break;
+      for (const dose of getDosesForDay(scoped, day)) {
+        const status = getDoseStatus(dose, logs, now);
+        if (!isOutcome(status)) continue;
+        const current = result[dayKey(day)];
+        if (!current || SEVERITY[status] > SEVERITY[current]) {
+          result[dayKey(day)] = status;
+        }
       }
-    });
+    }
     return result;
-  }, [filtered]);
+  }, [scoped, logs, now, year, monthIndex]);
 
-  const dayRecords = useMemo(() => {
-    const key = dayKey(selectedDate);
-    return filtered
-      .filter((r) => dayKey(r.scheduledAt) === key)
-      .sort((a, b) => b.scheduledAt.getTime() - a.scheduledAt.getTime());
-  }, [filtered, selectedDate]);
-
-  const counts = dayRecords.reduce(
-    (acc, r) => ({ ...acc, [r.status]: acc[r.status] + 1 }),
-    { taken: 0, missed: 0, skipped: 0 } as Record<RecordStatus, number>,
+  const dayRecords = useMemo(
+    () =>
+      getDosesForDay(scoped, selectedDate)
+        .reverse()
+        .map((dose) => ({
+          dose,
+          status: getDoseStatus(dose, logs, now),
+          log: logs.get(dose.key),
+        })),
+    [scoped, selectedDate, logs, now],
   );
+
+  const counts = { taken: 0, missed: 0, skipped: 0 };
+  for (const { status } of dayRecords) {
+    if (isOutcome(status)) counts[status]++;
+  }
 
   const selectDate = (date: Date) => {
     setSelectedDate(date);
@@ -262,7 +313,7 @@ export default function History() {
         <MedicationFilter
           value={medicationId}
           options={filterOptions}
-          onChange={setMedicationId}
+          onChange={setFilterId}
         />
 
         <HistoryCalendar
@@ -272,7 +323,7 @@ export default function History() {
           onSelectDate={selectDate}
           dayStatus={dayStatus}
           maxDate={now}
-          minDate={firstRecord}
+          minDate={firstDay}
         />
 
         <View style={styles.daySection}>
@@ -287,10 +338,19 @@ export default function History() {
           </View>
 
           {dayRecords.length === 0 ? (
-            <Text style={styles.empty}>No doses recorded for this day.</Text>
+            <Text style={styles.empty}>
+              {medications.length === 0
+                ? "Add a medication to start building your history."
+                : "No doses scheduled for this day."}
+            </Text>
           ) : (
-            dayRecords.map((record) => (
-              <RecordCard key={record.id} record={record} />
+            dayRecords.map(({ dose, status, log }) => (
+              <RecordCard
+                key={dose.key}
+                dose={dose}
+                status={status}
+                log={log}
+              />
             ))
           )}
         </View>
@@ -442,6 +502,9 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: lh(12),
     fontWeight: "600",
+  },
+  statusPending: {
+    color: theme.text.secondary,
   },
   capsuleIcon: {
     width: 20,

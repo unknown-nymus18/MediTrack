@@ -1,11 +1,26 @@
-import WeeklyAdherenceChart from "@/components/WeeklyAdherenceChart";
+import WeeklyAdherenceChart, {
+  type DayAdherence,
+} from "@/components/WeeklyAdherenceChart";
 import { colors } from "@/constants/Colors";
+import { mockUser } from "@/constants/mockData";
 import {
-  mockTodayDoses,
-  mockUser,
-  mockWeekAdherence,
-  type Dose,
-} from "@/constants/mockData";
+  clearDoseRecord,
+  getDoseStatus,
+  recordDose,
+  useDoseLogs,
+  useNow,
+  type DoseLog,
+  type DoseStatus,
+} from "@/lib/doses";
+import {
+  addDays,
+  formatDoseTime,
+  getDosesForDay,
+  startOfDay,
+  useMedications,
+  type Medication,
+  type ScheduledDose,
+} from "@/lib/medications";
 import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
 import { router, type Href } from "expo-router";
 import { useBottomTabBarHeight } from "expo-router/tabs";
@@ -22,6 +37,16 @@ import { SafeAreaView } from "react-native-safe-area-context";
 
 const theme = colors.light;
 
+const WEEKDAYS: DayAdherence["day"][] = [
+  "Mon",
+  "Tue",
+  "Wed",
+  "Thu",
+  "Fri",
+  "Sat",
+  "Sun",
+];
+
 function getGreeting(date: Date) {
   const hour = date.getHours();
   if (hour < 12) return "Good morning";
@@ -29,36 +54,47 @@ function getGreeting(date: Date) {
   return "Good evening";
 }
 
-function formatDoseTime(dose: Dose) {
-  const d = new Date();
-  d.setHours(dose.hour, dose.minute, 0, 0);
-  return d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+function formatClock(date: Date) {
+  return date.toLocaleTimeString("en-US", {
+    hour: "numeric",
+    minute: "2-digit",
+  });
 }
 
-function formatTimeUntil(dose: Dose, now: Date) {
-  const target = new Date(now);
-  target.setHours(dose.hour, dose.minute, 0, 0);
-  const diffMin = Math.round((target.getTime() - now.getTime()) / 60000);
-  if (diffMin <= 0) return "now";
+function formatTimeUntil(at: Date, now: Date) {
+  const diffMin = Math.round((at.getTime() - now.getTime()) / 60000);
+  if (diffMin <= 0) return "due now";
   const hrs = Math.floor(diffMin / 60);
   const mins = diffMin % 60;
   if (hrs === 0) return `in ${mins} min`;
   return mins === 0 ? `in ${hrs} hr` : `in ${hrs} hr ${mins} min`;
 }
 
-function formatTakenAt(takenAt: string) {
-  const [h, m] = takenAt.split(":").map(Number);
-  const d = new Date();
-  d.setHours(h, m, 0, 0);
-  return d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+function statusLabel(
+  dose: ScheduledDose,
+  status: DoseStatus,
+  log: DoseLog | undefined,
+) {
+  const time = formatDoseTime(dose.time);
+  switch (status) {
+    case "taken":
+      return log ? `Taken at ${formatClock(log.recordedAt)}` : "Taken";
+    case "skipped":
+      return `Skipped · ${time}`;
+    case "missed":
+      return `Missed · ${time}`;
+    case "due":
+      return `Due now · ${time}`;
+    default:
+      return `Upcoming · ${time}`;
+  }
 }
 
-function doseStatusLabel(dose: Dose) {
-  if (dose.status === "taken" && dose.takenAt) {
-    return `Taken at ${formatTakenAt(dose.takenAt)}`;
-  }
-  if (dose.status === "missed") return `Missed · ${formatDoseTime(dose)}`;
-  return `Upcoming · ${formatDoseTime(dose)}`;
+function openMedication(medication: Medication) {
+  router.push({
+    pathname: "/medications/medication-details",
+    params: { id: medication.id },
+  });
 }
 
 type QuickLink = { label: string; href?: Href };
@@ -74,19 +110,72 @@ const QUICK_LINKS_LIST: QuickLink[] = [
   { label: "Refill management" },
 ];
 
-function ScheduleCard({ dose }: { dose: Dose }) {
-  const missed = dose.status === "missed";
+function DoseActions({
+  dose,
+  status,
+}: {
+  dose: ScheduledDose;
+  status: DoseStatus;
+}) {
+  if (status === "taken" || status === "skipped") {
+    return (
+      <Pressable
+        onPress={() => clearDoseRecord(dose)}
+        hitSlop={8}
+        accessibilityRole="button"
+        accessibilityLabel={`Undo ${status} for ${dose.medication.name}`}
+      >
+        <Text style={styles.actionSecondary}>Undo</Text>
+      </Pressable>
+    );
+  }
   return (
-    <View style={styles.scheduleCard}>
-      <Text style={styles.scheduleTitle}>
-        {dose.name} · {dose.strength}
-      </Text>
-      <Text style={styles.scheduleDetail}>
-        {dose.instructions} · {formatDoseTime(dose)}
-      </Text>
-      <View style={styles.scheduleFooter}>
-        <Text style={[styles.scheduleStatus, missed && styles.statusMissed]}>
-          {doseStatusLabel(dose)}
+    <View style={styles.actions}>
+      <Pressable
+        onPress={() => recordDose(dose, "skipped")}
+        hitSlop={8}
+        accessibilityRole="button"
+        accessibilityLabel={`Skip ${dose.medication.name}`}
+      >
+        <Text style={styles.actionSecondary}>Skip</Text>
+      </Pressable>
+      <Pressable
+        onPress={() => recordDose(dose, "taken")}
+        style={({ pressed }) => [styles.takeButton, pressed && styles.pressed]}
+        accessibilityRole="button"
+        accessibilityLabel={`Mark ${dose.medication.name} as taken`}
+      >
+        <Text style={styles.takeText}>Mark taken</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+function ScheduleCard({
+  dose,
+  status,
+  log,
+}: {
+  dose: ScheduledDose;
+  status: DoseStatus;
+  log: DoseLog | undefined;
+}) {
+  const { medication } = dose;
+  const alert = status === "missed";
+  return (
+    <Pressable
+      onPress={() => openMedication(medication)}
+      style={({ pressed }) => [styles.scheduleCard, pressed && styles.pressed]}
+      accessibilityRole="button"
+      accessibilityLabel={`${medication.name}, ${medication.dosage}. ${statusLabel(
+        dose,
+        status,
+        log,
+      )}. View details`}
+    >
+      <View style={styles.scheduleHeader}>
+        <Text style={[styles.scheduleTitle, styles.flex]}>
+          {medication.name}
         </Text>
         <MaterialCommunityIcons
           name="pill"
@@ -95,25 +184,71 @@ function ScheduleCard({ dose }: { dose: Dose }) {
           style={{ transform: [{ rotate: "-45deg" }] }}
         />
       </View>
-    </View>
+      <Text style={styles.scheduleDetail}>
+        {medication.dosage} · {formatDoseTime(dose.time)}
+      </Text>
+      <View style={styles.scheduleFooter}>
+        <Text style={[styles.scheduleStatus, alert && styles.statusMissed]}>
+          {statusLabel(dose, status, log)}
+        </Text>
+        <DoseActions dose={dose} status={status} />
+      </View>
+    </Pressable>
   );
 }
 
 export default function Home() {
   const tabBarHeight = useBottomTabBarHeight();
-  const now = useMemo(() => new Date(), []);
-  const doses = mockTodayDoses;
+  const now = useNow();
+  const medications = useMedications();
+  const logs = useDoseLogs();
 
-  const stats = useMemo(() => {
-    const taken = doses.filter((d) => d.status === "taken").length;
-    const upcoming = doses.filter((d) => d.status === "upcoming").length;
-    const missed = doses.filter((d) => d.status === "missed").length;
-    const total = doses.length;
-    const percent = total === 0 ? 0 : Math.round((taken / total) * 100);
-    return { taken, upcoming, missed, total, percent };
-  }, [doses]);
+  const dayKey = startOfDay(now).getTime();
+  const doses = useMemo(
+    () => getDosesForDay(medications, new Date(dayKey)),
+    [medications, dayKey],
+  );
 
-  const nextDose = doses.find((d) => d.status === "upcoming");
+  const withStatus = doses.map((dose) => ({
+    dose,
+    status: getDoseStatus(dose, logs, now),
+    log: logs.get(dose.key),
+  }));
+
+  const count = (s: DoseStatus) =>
+    withStatus.filter((d) => d.status === s).length;
+  const taken = count("taken");
+  const total = withStatus.length;
+  const stats = {
+    taken,
+    total,
+    upcoming: count("upcoming") + count("due"),
+    missed: count("missed"),
+    skipped: count("skipped"),
+    percent: total === 0 ? 0 : Math.round((taken / total) * 100),
+  };
+
+  const next = withStatus.find(
+    (d) => d.status === "due" || d.status === "upcoming",
+  );
+
+  // Monday-to-Sunday of the current week. Only doses whose time has come (or
+  // that were already recorded) count, so future days don't drag it down.
+  const week: DayAdherence[] = useMemo(() => {
+    const today = new Date(dayKey);
+    const monday = addDays(today, -((today.getDay() + 6) % 7));
+    return WEEKDAYS.map((day, i) => {
+      const dayDoses = getDosesForDay(medications, addDays(monday, i));
+      let scheduled = 0;
+      let takenCount = 0;
+      for (const dose of dayDoses) {
+        const log = logs.get(dose.key);
+        if (log?.status === "taken") takenCount++;
+        if (log || dose.at <= now) scheduled++;
+      }
+      return { day, taken: takenCount, scheduled };
+    });
+  }, [medications, logs, now, dayKey]);
 
   const dateLabel = now.toLocaleDateString("en-US", {
     weekday: "long",
@@ -152,7 +287,9 @@ export default function Home() {
           <Text style={styles.routineEyebrow}>YOUR DAILY ROUTINE</Text>
           <Text style={styles.routinePercent}>{stats.percent}%</Text>
           <Text style={styles.routineSummary}>
-            {stats.taken} of {stats.total} doses recorded as taken
+            {total === 0
+              ? "No doses scheduled today"
+              : `${stats.taken} of ${stats.total} doses recorded as taken`}
           </Text>
           <View
             style={styles.progressTrack}
@@ -168,36 +305,60 @@ export default function Home() {
             <Text style={styles.statText}>{stats.taken} taken</Text>
             <Text style={styles.statText}>{stats.upcoming} upcoming</Text>
             <Text style={styles.statText}>{stats.missed} missed</Text>
+            {stats.skipped > 0 && (
+              <Text style={styles.statText}>{stats.skipped} skipped</Text>
+            )}
           </View>
         </View>
 
         <Text style={styles.sectionTitle}>Up next</Text>
-        {nextDose ? (
+        {next ? (
           <View style={styles.nextCard}>
-            <Text style={styles.nextTitle}>
-              {nextDose.name} · {nextDose.strength}
-            </Text>
-            <Text style={styles.nextDetail}>{nextDose.instructions}</Text>
+            <Text style={styles.nextTitle}>{next.dose.medication.name}</Text>
             <Text style={styles.nextDetail}>
-              {formatDoseTime(nextDose)} · {formatTimeUntil(nextDose, now)}
+              {next.dose.medication.dosage}
+              {next.dose.medication.instructions
+                ? ` · ${next.dose.medication.instructions}`
+                : ""}
+            </Text>
+            <Text style={styles.nextDetail}>
+              {formatDoseTime(next.dose.time)} ·{" "}
+              {formatTimeUntil(next.dose.at, now)}
             </Text>
             <View style={styles.nextFooter}>
-              <Pressable hitSlop={8}>
+              <Pressable
+                hitSlop={8}
+                onPress={() => openMedication(next.dose.medication)}
+                accessibilityRole="button"
+              >
                 <Text style={styles.viewDetails}>View details →</Text>
               </Pressable>
-              <Ionicons
-                name="bandage-outline"
-                size={18}
-                color={theme.accent.primary}
-              />
+              <DoseActions dose={next.dose} status={next.status} />
             </View>
           </View>
         ) : (
           <View style={styles.nextCard}>
-            <Text style={styles.nextTitle}>All done for today</Text>
-            <Text style={styles.nextDetail}>
-              No more doses scheduled. Nice work!
+            <Text style={styles.nextTitle}>
+              {medications.length === 0
+                ? "No medications yet"
+                : "All done for today"}
             </Text>
+            <Text style={styles.nextDetail}>
+              {medications.length === 0
+                ? "Add your first medication to see your daily routine and get reminders."
+                : total === 0
+                  ? "Nothing is scheduled today."
+                  : "No more doses scheduled today. Nice work!"}
+            </Text>
+            {medications.length > 0 && (
+              <View style={styles.nextFooter}>
+                <Ionicons
+                  name="checkmark-circle-outline"
+                  size={18}
+                  color={theme.accent.primary}
+                />
+              </View>
+            )}
           </View>
         )}
 
@@ -205,7 +366,7 @@ export default function Home() {
         <TouchableOpacity
           style={styles.addButton}
           activeOpacity={0.8}
-          onPress={() => router.push("/(main)/medications" as Href)}
+          onPress={() => router.push("/medications/add-medication")}
         >
           <Text style={styles.addButtonText}>+ Add Medication</Text>
         </TouchableOpacity>
@@ -237,13 +398,28 @@ export default function Home() {
         <Text style={[styles.sectionTitle, styles.sectionSpaced]}>
           Today&apos;s schedule
         </Text>
-        {doses.map((dose) => (
-          <ScheduleCard key={dose.id} dose={dose} />
-        ))}
+        {withStatus.length === 0 ? (
+          <Text style={styles.emptyText}>
+            {medications.length === 0
+              ? "Your scheduled doses will appear here."
+              : "No doses scheduled today."}
+          </Text>
+        ) : (
+          withStatus.map(({ dose, status, log }) => (
+            <ScheduleCard
+              key={dose.key}
+              dose={dose}
+              status={status}
+              log={log}
+            />
+          ))
+        )}
 
-        <View style={styles.sectionSpaced}>
-          <WeeklyAdherenceChart days={mockWeekAdherence} />
-        </View>
+        {medications.length > 0 && (
+          <View style={styles.sectionSpaced}>
+            <WeeklyAdherenceChart days={week} />
+          </View>
+        )}
       </ScrollView>
     </SafeAreaView>
   );
@@ -415,12 +591,49 @@ const styles = StyleSheet.create({
     color: theme.text.primary,
     fontSize: 16,
     fontWeight: "700",
-    marginBottom: 4,
   },
   scheduleDetail: {
     color: theme.text.secondary,
     fontSize: 12,
     lineHeight: 17,
+  },
+  flex: {
+    flex: 1,
+  },
+  pressed: {
+    opacity: 0.85,
+  },
+  scheduleHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    marginBottom: 4,
+  },
+  actions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 16,
+  },
+  actionSecondary: {
+    color: theme.text.secondary,
+    fontSize: 12,
+    fontWeight: "600",
+  },
+  takeButton: {
+    backgroundColor: theme.accent.primary,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
+  takeText: {
+    color: theme.text.onAccent,
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  emptyText: {
+    color: theme.text.secondary,
+    fontSize: 13,
+    marginBottom: 12,
   },
   scheduleFooter: {
     flexDirection: "row",

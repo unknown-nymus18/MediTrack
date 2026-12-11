@@ -1,5 +1,5 @@
 import { colors } from "@/constants/Colors";
-import type { RecordStatus } from "@/constants/mockData";
+import type { OutcomeStatus as RecordStatus } from "@/lib/doses";
 import { Ionicons } from "@expo/vector-icons";
 import { useMemo } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";

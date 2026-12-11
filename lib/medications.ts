@@ -1,4 +1,4 @@
-import { openDatabaseSync } from "expo-sqlite";
+import { db } from "./db";
 import { useSyncExternalStore } from "react";
 
 // ---- Options ----------------------------------------------------------------
@@ -72,11 +72,30 @@ export type Medication = {
   quantity: number | null;
   refillThreshold: number | null;
   createdAt: string;
+  /** ISO time the user stopped the medication, or null. */
+  discontinuedAt: string | null;
 };
 
-export type NewMedication = Omit<Medication, "id" | "createdAt">;
+export type NewMedication = Omit<
+  Medication,
+  "id" | "createdAt" | "discontinuedAt"
+>;
 
 export type MedicationStatus = "active" | "discontinued";
+
+/**
+ * Splits "500 mg · 1 tablet with breakfast" into a strength for the subtitle
+ * and directions for the highlight card. Without a "·" the whole text is the
+ * directions.
+ */
+export function splitDosage(dosage: string) {
+  const parts = dosage
+    .split("·")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length < 2) return { strength: "", directions: dosage };
+  return { strength: parts[0], directions: parts.slice(1).join(" · ") };
+}
 
 // ---- Date helpers -----------------------------------------------------------
 
@@ -103,48 +122,100 @@ export function getStatus(
   medication: Medication,
   today: Date = new Date(),
 ): MedicationStatus {
+  if (medication.discontinuedAt !== null) return "discontinued";
   return medication.endDate !== null && medication.endDate < toDateKey(today)
     ? "discontinued"
     : "active";
 }
 
-// ---- Database ---------------------------------------------------------------
+const DAY_MS = 24 * 60 * 60 * 1000;
 
-const db = openDatabaseSync("meditrack.db");
-
-const DATABASE_VERSION = 1;
-
-function migrate() {
-  const row = db.getFirstSync<{ user_version: number }>("PRAGMA user_version");
-  const version = row?.user_version ?? 0;
-  if (version >= DATABASE_VERSION) return;
-
-  if (version === 0) {
-    db.execSync(`
-      PRAGMA journal_mode = WAL;
-      CREATE TABLE IF NOT EXISTS medications (
-        id TEXT PRIMARY KEY NOT NULL,
-        name TEXT NOT NULL,
-        form TEXT NOT NULL,
-        dosage TEXT NOT NULL,
-        frequency TEXT NOT NULL,
-        times TEXT NOT NULL,
-        start_date TEXT NOT NULL,
-        end_date TEXT,
-        instructions TEXT NOT NULL DEFAULT '',
-        clinician TEXT NOT NULL DEFAULT '',
-        quantity INTEGER,
-        refill_threshold INTEGER,
-        created_at TEXT NOT NULL
-      );
-    `);
-  }
-  // Future migrations: if (version < 2) { ... }
-
-  db.execSync(`PRAGMA user_version = ${DATABASE_VERSION}`);
+export function startOfDay(date: Date): Date {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate());
 }
 
-migrate();
+export function addDays(date: Date, days: number): Date {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
+}
+
+/** "HH:MM" (24h), used to identify a dose time in the dose log. */
+export function toTimeKey({ hour, minute }: DoseTime): string {
+  return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+}
+
+/** Whether the medication has scheduled doses on this calendar day. */
+export function isScheduledOn(medication: Medication, day: Date): boolean {
+  if (medication.times.length === 0) return false;
+  const date = startOfDay(day);
+  const start = fromDateKey(medication.startDate);
+  if (date < start) return false;
+  if (medication.endDate && date > fromDateKey(medication.endDate)) {
+    return false;
+  }
+  if (
+    medication.discontinuedAt &&
+    date > startOfDay(new Date(medication.discontinuedAt))
+  ) {
+    return false;
+  }
+  switch (medication.frequency) {
+    case "Every other day":
+      return Math.round((date.getTime() - start.getTime()) / DAY_MS) % 2 === 0;
+    case "Weekly":
+      return date.getDay() === start.getDay();
+    case "As needed":
+      return false;
+    default:
+      return true;
+  }
+}
+
+export type ScheduledDose = {
+  /** Unique per medication, day and time. */
+  key: string;
+  medication: Medication;
+  time: DoseTime;
+  dateKey: string;
+  timeKey: string;
+  at: Date;
+};
+
+/** Every scheduled dose on a calendar day, in time order. */
+export function getDosesForDay(
+  medications: Medication[],
+  day: Date,
+): ScheduledDose[] {
+  const dateKey = toDateKey(day);
+  const doses: ScheduledDose[] = [];
+  for (const medication of medications) {
+    if (!isScheduledOn(medication, day)) continue;
+    const stoppedAt = medication.discontinuedAt
+      ? new Date(medication.discontinuedAt)
+      : null;
+    for (const time of medication.times) {
+      const at = startOfDay(day);
+      at.setHours(time.hour, time.minute, 0, 0);
+      // Doses after the medication was stopped are no longer scheduled.
+      if (stoppedAt && at > stoppedAt) continue;
+      const timeKey = toTimeKey(time);
+      doses.push({
+        key: `${medication.id}|${dateKey}|${timeKey}`,
+        medication,
+        time,
+        dateKey,
+        timeKey,
+        at,
+      });
+    }
+  }
+  return doses.sort(
+    (a, b) =>
+      a.at.getTime() - b.at.getTime() ||
+      a.medication.name.localeCompare(b.medication.name),
+  );
+}
+
+// ---- Database ---------------------------------------------------------------
 
 type Row = {
   id: string;
@@ -160,6 +231,7 @@ type Row = {
   quantity: number | null;
   refill_threshold: number | null;
   created_at: string;
+  discontinued_at: string | null;
 };
 
 function fromRow(row: Row): Medication {
@@ -177,6 +249,7 @@ function fromRow(row: Row): Medication {
     quantity: row.quantity,
     refillThreshold: row.refill_threshold,
     createdAt: row.created_at,
+    discontinuedAt: row.discontinued_at,
   };
 }
 
@@ -224,6 +297,7 @@ export function addMedication(input: NewMedication): Medication {
     ),
     id: newId(),
     createdAt: new Date().toISOString(),
+    discontinuedAt: null,
   };
 
   db.runSync(
@@ -252,8 +326,61 @@ export function addMedication(input: NewMedication): Medication {
   return medication;
 }
 
+const sortTimes = (times: DoseTime[]) =>
+  [...times].sort((a, b) => a.hour * 60 + a.minute - (b.hour * 60 + b.minute));
+
+const COLUMNS: Record<keyof NewMedication, string> = {
+  name: "name",
+  form: "form",
+  dosage: "dosage",
+  frequency: "frequency",
+  times: "times",
+  startDate: "start_date",
+  endDate: "end_date",
+  instructions: "instructions",
+  clinician: "clinician",
+  quantity: "quantity",
+  refillThreshold: "refill_threshold",
+};
+
+/** Updates the given fields of a saved medication. */
+export function updateMedication(
+  id: string,
+  changes: Partial<NewMedication>,
+): void {
+  const entries = (Object.keys(changes) as (keyof NewMedication)[]).filter(
+    (key) => changes[key] !== undefined,
+  );
+  if (entries.length === 0) return;
+
+  const values = entries.map((key) =>
+    key === "times"
+      ? JSON.stringify(sortTimes(changes.times ?? []))
+      : (changes[key] as string | number | null),
+  );
+  db.runSync(
+    `UPDATE medications SET ${entries
+      .map((key) => `${COLUMNS[key]} = ?`)
+      .join(", ")} WHERE id = ?`,
+    [...values, id],
+  );
+  refresh();
+}
+
+/** Stops (or resumes) a medication. Stopping cancels its future doses. */
+export function setDiscontinued(id: string, discontinued: boolean): void {
+  db.runSync("UPDATE medications SET discontinued_at = ? WHERE id = ?", [
+    discontinued ? new Date().toISOString() : null,
+    id,
+  ]);
+  refresh();
+}
+
 export function deleteMedication(id: string): void {
-  db.runSync("DELETE FROM medications WHERE id = ?", [id]);
+  db.withTransactionSync(() => {
+    db.runSync("DELETE FROM dose_logs WHERE medication_id = ?", [id]);
+    db.runSync("DELETE FROM medications WHERE id = ?", [id]);
+  });
   refresh();
 }
 
