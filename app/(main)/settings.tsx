@@ -2,6 +2,7 @@ import { colors } from "@/constants/Colors";
 import { mockUser } from "@/constants/mockData";
 import { Ionicons } from "@expo/vector-icons";
 import { useState, type ComponentProps, type ReactNode } from "react";
+import { useBottomTabBarHeight } from "expo-router/tabs";
 import {
   Pressable,
   ScrollView,
@@ -99,6 +100,7 @@ function Toggle({
 }
 
 export default function Settings() {
+  const tabBarHeight = useBottomTabBarHeight();
   const [doseReminders, setDoseReminders] = useState(true);
   const [refillAlerts, setRefillAlerts] = useState(true);
   const [reminderSound, setReminderSound] = useState(false);
@@ -107,7 +109,10 @@ export default function Settings() {
   return (
     <SafeAreaView edges={["top"]} style={styles.container}>
       <ScrollView
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[
+          styles.content,
+          { paddingBottom: tabBarHeight + 32 },
+        ]}
         showsVerticalScrollIndicator={false}
       >
         <Text style={styles.title}>Settings</Text>
@@ -246,7 +251,6 @@ const styles = StyleSheet.create({
   content: {
     paddingHorizontal: 20,
     paddingTop: 20,
-    paddingBottom: 32,
   },
   title: {
     color: theme.text.primary,

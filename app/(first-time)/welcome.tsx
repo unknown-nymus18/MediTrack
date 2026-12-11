@@ -1,4 +1,5 @@
 import { colors } from "@/constants/Colors";
+import { markOnboardingComplete } from "@/lib/onboarding";
 import { Ionicons } from "@expo/vector-icons";
 import { router, type Href } from "expo-router";
 import { useState } from "react";
@@ -86,6 +87,11 @@ export default function Welcome() {
       setIndex((current) => current + 1);
       return;
     }
+    finishOnboarding();
+  };
+
+  const finishOnboarding = () => {
+    markOnboardingComplete();
     router.replace("/(main)" as Href);
   };
 
@@ -94,7 +100,7 @@ export default function Welcome() {
       <View style={styles.topRow}>
         <TouchableOpacity
           activeOpacity={0.7}
-          onPress={() => router.replace("/(first-time)")}
+          onPress={finishOnboarding}
         >
           <Text style={styles.skipText}>{welcomeConfig.skipLabel}</Text>
         </TouchableOpacity>

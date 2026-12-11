@@ -1,5 +1,7 @@
-import { Redirect } from "expo-router";
+import { hasCompletedOnboarding } from "@/lib/onboarding";
+import { Redirect, type Href } from "expo-router";
 
 export default function HomePage() {
-  return <Redirect href={"/(first-time)"}></Redirect>;
+  const href = (hasCompletedOnboarding() ? "/(main)" : "/(first-time)") as Href;
+  return <Redirect href={href} />;
 }

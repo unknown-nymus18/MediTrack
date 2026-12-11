@@ -1,9 +1,9 @@
+import BlurTabBar from "@/components/BlurTabBar";
 import { colors } from "@/constants/Colors";
 import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
 import { Tabs } from "expo-router";
 import type { ComponentProps } from "react";
 import type { ColorValue } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 type IoniconName = ComponentProps<typeof Ionicons>["name"];
 
@@ -15,31 +15,13 @@ const tabIcon = (name: IoniconName) => {
 };
 
 export default function MainTabs() {
-  const theme = colors.light;
-  const insets = useSafeAreaInsets();
-
   return (
     <Tabs
+      tabBar={(props) => <BlurTabBar {...props} />}
       screenOptions={{
         headerShown: false,
-        tabBarActiveTintColor: theme.text.primary,
-        tabBarInactiveTintColor: theme.text.primary,
-        tabBarActiveBackgroundColor: theme.background,
-        tabBarLabelStyle: { fontSize: 11, marginTop: 2 },
-        tabBarItemStyle: {
-          marginHorizontal: 4,
-          paddingVertical: 4,
-          borderRadius: 12,
-          overflow: "hidden",
-        },
-        tabBarStyle: {
-          backgroundColor: theme.surface.card,
-          borderTopColor: theme.border.subtle,
-          height: 70 + insets.bottom,
-          paddingTop: 6,
-          paddingBottom: insets.bottom + 6,
-          paddingHorizontal: 6,
-        },
+        // Screens draw under the floating bar; see useTabBarPadding().
+        sceneStyle: { backgroundColor: colors.light.background },
       }}
     >
       <Tabs.Screen

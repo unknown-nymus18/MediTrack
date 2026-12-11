@@ -1,7 +1,14 @@
+import WeeklyAdherenceChart from "@/components/WeeklyAdherenceChart";
 import { colors } from "@/constants/Colors";
-import { mockTodayDoses, mockUser, type Dose } from "@/constants/mockData";
-import { Ionicons } from "@expo/vector-icons";
+import {
+  mockTodayDoses,
+  mockUser,
+  mockWeekAdherence,
+  type Dose,
+} from "@/constants/mockData";
+import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
 import { router, type Href } from "expo-router";
+import { useBottomTabBarHeight } from "expo-router/tabs";
 import { useMemo } from "react";
 import {
   Pressable,
@@ -39,7 +46,61 @@ function formatTimeUntil(dose: Dose, now: Date) {
   return mins === 0 ? `in ${hrs} hr` : `in ${hrs} hr ${mins} min`;
 }
 
+function formatTakenAt(takenAt: string) {
+  const [h, m] = takenAt.split(":").map(Number);
+  const d = new Date();
+  d.setHours(h, m, 0, 0);
+  return d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+}
+
+function doseStatusLabel(dose: Dose) {
+  if (dose.status === "taken" && dose.takenAt) {
+    return `Taken at ${formatTakenAt(dose.takenAt)}`;
+  }
+  if (dose.status === "missed") return `Missed · ${formatDoseTime(dose)}`;
+  return `Upcoming · ${formatDoseTime(dose)}`;
+}
+
+type QuickLink = { label: string; href?: Href };
+
+const QUICK_LINKS_INLINE: QuickLink[] = [
+  { label: "+ Doctor's note", href: "/(main)/notes" as Href },
+  { label: "+ Medication history", href: "/(main)/history" as Href },
+];
+
+const QUICK_LINKS_LIST: QuickLink[] = [
+  { label: "Caregivers" },
+  { label: "Prescriptions", href: "/(main)/medications" as Href },
+  { label: "Refill management" },
+];
+
+function ScheduleCard({ dose }: { dose: Dose }) {
+  const missed = dose.status === "missed";
+  return (
+    <View style={styles.scheduleCard}>
+      <Text style={styles.scheduleTitle}>
+        {dose.name} · {dose.strength}
+      </Text>
+      <Text style={styles.scheduleDetail}>
+        {dose.instructions} · {formatDoseTime(dose)}
+      </Text>
+      <View style={styles.scheduleFooter}>
+        <Text style={[styles.scheduleStatus, missed && styles.statusMissed]}>
+          {doseStatusLabel(dose)}
+        </Text>
+        <MaterialCommunityIcons
+          name="pill"
+          size={18}
+          color={theme.accent.primary}
+          style={{ transform: [{ rotate: "-45deg" }] }}
+        />
+      </View>
+    </View>
+  );
+}
+
 export default function Home() {
+  const tabBarHeight = useBottomTabBarHeight();
   const now = useMemo(() => new Date(), []);
   const doses = mockTodayDoses;
 
@@ -64,7 +125,10 @@ export default function Home() {
   return (
     <SafeAreaView edges={["top"]} style={styles.container}>
       <ScrollView
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[
+          styles.content,
+          { paddingBottom: tabBarHeight + 24 },
+        ]}
         showsVerticalScrollIndicator={false}
       >
         <Text style={styles.greeting}>
@@ -145,6 +209,41 @@ export default function Home() {
         >
           <Text style={styles.addButtonText}>+ Add Medication</Text>
         </TouchableOpacity>
+
+        <View style={styles.quickLinksInline}>
+          {QUICK_LINKS_INLINE.map((link) => (
+            <Pressable
+              key={link.label}
+              hitSlop={8}
+              accessibilityRole="link"
+              onPress={link.href ? () => router.push(link.href!) : undefined}
+            >
+              <Text style={styles.quickLink}>{link.label}</Text>
+            </Pressable>
+          ))}
+        </View>
+        {QUICK_LINKS_LIST.map((link) => (
+          <Pressable
+            key={link.label}
+            hitSlop={6}
+            accessibilityRole="link"
+            onPress={link.href ? () => router.push(link.href!) : undefined}
+            style={styles.quickLinkRow}
+          >
+            <Text style={styles.quickLink}>{link.label} →</Text>
+          </Pressable>
+        ))}
+
+        <Text style={[styles.sectionTitle, styles.sectionSpaced]}>
+          Today&apos;s schedule
+        </Text>
+        {doses.map((dose) => (
+          <ScheduleCard key={dose.id} dose={dose} />
+        ))}
+
+        <View style={styles.sectionSpaced}>
+          <WeeklyAdherenceChart days={mockWeekAdherence} />
+        </View>
       </ScrollView>
     </SafeAreaView>
   );
@@ -158,7 +257,6 @@ const styles = StyleSheet.create({
   content: {
     paddingHorizontal: 20,
     paddingTop: 20,
-    paddingBottom: 24,
   },
   greeting: {
     color: theme.text.primary,
@@ -281,6 +379,62 @@ const styles = StyleSheet.create({
     backgroundColor: theme.accent.primary,
     alignItems: "center",
     justifyContent: "center",
+  },
+  quickLinksInline: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    columnGap: 18,
+    rowGap: 8,
+    marginTop: 20,
+    marginBottom: 6,
+  },
+  quickLinkRow: {
+    alignSelf: "flex-start",
+    paddingVertical: 6,
+  },
+  quickLink: {
+    color: theme.text.link,
+    fontSize: 13,
+    fontWeight: "600",
+  },
+  sectionSpaced: {
+    marginTop: 20,
+  },
+  scheduleCard: {
+    backgroundColor: theme.surface.card,
+    borderRadius: 16,
+    padding: 14,
+    marginBottom: 12,
+    shadowColor: "#5B7792",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.08,
+    shadowRadius: 6,
+    elevation: 2,
+  },
+  scheduleTitle: {
+    color: theme.text.primary,
+    fontSize: 16,
+    fontWeight: "700",
+    marginBottom: 4,
+  },
+  scheduleDetail: {
+    color: theme.text.secondary,
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  scheduleFooter: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginTop: 16,
+  },
+  scheduleStatus: {
+    color: theme.text.link,
+    fontSize: 12,
+    fontWeight: "600",
+  },
+  statusMissed: {
+    color: theme.status.error,
   },
   addButtonText: {
     color: theme.text.primary,
