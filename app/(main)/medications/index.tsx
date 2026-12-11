@@ -4,10 +4,12 @@ import MorphingFab, {
 } from "@/components/MorphingFab";
 import { colors } from "@/constants/Colors";
 import {
-  mockMedications,
+  formatDoseTime,
+  getStatus,
+  useMedications,
   type Medication,
   type MedicationStatus,
-} from "@/constants/mockData";
+} from "@/lib/medications";
 import { Image } from "expo-image";
 import { router } from "expo-router";
 import { useBottomTabBarHeight } from "expo-router/tabs";
@@ -38,7 +40,11 @@ const FILTERS: { key: Filter; label: string }[] = [
 ];
 
 function MedicationCard({ medication }: { medication: Medication }) {
-  const isActive = medication.status === "active";
+  const isActive = getStatus(medication) === "active";
+  const schedule =
+    medication.times.length > 0
+      ? `${medication.frequency} · ${medication.times.map(formatDoseTime).join(", ")}`
+      : medication.frequency;
 
   return (
     <Pressable
@@ -50,19 +56,15 @@ function MedicationCard({ medication }: { medication: Medication }) {
       }
       style={({ pressed }) => [styles.card, pressed && styles.pressed]}
       accessibilityRole="button"
-      accessibilityLabel={`${medication.name} ${medication.strength}, ${
+      accessibilityLabel={`${medication.name}, ${medication.dosage}, ${
         isActive ? "active" : "discontinued"
       }. View details`}
     >
-      <Text style={styles.cardTitle}>
-        {medication.name} · {medication.strength}
-      </Text>
+      <Text style={styles.cardTitle}>{medication.name}</Text>
       <Text style={styles.cardDetail}>
         {medication.form} · {medication.dosage}
       </Text>
-      <Text style={styles.cardDetail}>
-        {medication.frequency} · {medication.times.join(", ")}
-      </Text>
+      <Text style={styles.cardDetail}>{schedule}</Text>
 
       <View style={styles.cardFooter}>
         <Text style={styles.cardLink}>
@@ -86,26 +88,27 @@ export default function Medications() {
   const [filter, setFilter] = useState<Filter>("active");
   const [query, setQuery] = useState("");
 
-  const counts = useMemo(
-    () => ({
-      all: mockMedications.length,
-      active: mockMedications.filter((m) => m.status === "active").length,
-      discontinued: mockMedications.filter((m) => m.status === "discontinued")
-        .length,
-    }),
-    [],
-  );
+  const medications = useMedications();
+
+  const counts = useMemo(() => {
+    const active = medications.filter((m) => getStatus(m) === "active").length;
+    return {
+      all: medications.length,
+      active,
+      discontinued: medications.length - active,
+    };
+  }, [medications]);
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return mockMedications.filter((m) => {
-      if (filter !== "all" && m.status !== filter) return false;
+    return medications.filter((m) => {
+      if (filter !== "all" && getStatus(m) !== filter) return false;
       if (!q) return true;
       return (
         m.name.toLowerCase().includes(q) || m.form.toLowerCase().includes(q)
       );
     });
-  }, [filter, query]);
+  }, [medications, filter, query]);
 
   const header = (
     <View style={styles.header}>
@@ -182,7 +185,15 @@ export default function Medications() {
           ListFooterComponent={MorphingFabSlot}
           ListFooterComponentStyle={styles.footer}
           ListEmptyComponent={
-            <Text style={styles.empty}>No medications match your search.</Text>
+            <Text style={styles.empty}>
+              {medications.length === 0
+                ? "No medications yet. Add your first one to get reminders."
+                : query.trim()
+                  ? "No medications match your search."
+                  : filter === "discontinued"
+                    ? "No discontinued medications."
+                    : "No active medications."}
+            </Text>
           }
           contentContainerStyle={[
             styles.content,

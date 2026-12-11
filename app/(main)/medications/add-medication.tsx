@@ -5,6 +5,22 @@ import DateTimePicker, {
 } from "@react-native-community/datetimepicker";
 import { router, type Href } from "expo-router";
 import { useBottomTabBarHeight } from "expo-router/tabs";
+import {
+  addMedication,
+  FREQUENCIES,
+  getMedications,
+  MEDICATION_TYPES,
+  timesPerDay,
+  toDateKey,
+  UNITS,
+  type Frequency,
+  type MedicationType,
+} from "@/lib/medications";
+import {
+  ensureNotificationPermission,
+  maybeRequestExactAlarms,
+  syncReminders,
+} from "@/lib/reminders";
 import { useState, type ReactNode } from "react";
 import {
   Alert,
@@ -25,39 +41,21 @@ const theme = colors.light;
 // Same screen background as the Medications list (Figma "background" token).
 const SCREEN_BACKGROUND = "#F4F8FC";
 
-const MEDICATION_TYPES = [
-  "Tablet",
-  "Capsule",
-  "Softgel",
-  "Liquid",
-  "Injection",
-  "Inhaler",
-  "Drops",
-  "Cream",
-] as const;
-type MedicationType = (typeof MEDICATION_TYPES)[number];
-
-// Unit used for quantity / refill threshold, e.g. "30 tablets".
-const UNITS: Record<MedicationType, string> = {
-  Tablet: "tablets",
-  Capsule: "capsules",
-  Softgel: "softgels",
-  Liquid: "ml",
-  Injection: "doses",
-  Inhaler: "puffs",
-  Drops: "ml",
-  Cream: "applications",
+// Default administration times for 1, 2 or 3 doses a day (24h).
+const DEFAULT_TIMES: Record<number, [number, number][]> = {
+  1: [[21, 0]],
+  2: [
+    [8, 0],
+    [20, 0],
+  ],
+  3: [
+    [8, 0],
+    [14, 0],
+    [20, 0],
+  ],
 };
 
-const FREQUENCIES = [
-  "Once daily",
-  "Twice daily",
-  "3 times daily",
-  "Every other day",
-  "Weekly",
-  "As needed",
-] as const;
-type Frequency = (typeof FREQUENCIES)[number];
+const TIME_LABELS = ["First dose time", "Second dose time", "Third dose time"];
 
 function formatTime(date: Date) {
   return date.toLocaleTimeString("en-US", {
@@ -74,10 +72,12 @@ function formatDate(date: Date) {
   });
 }
 
-function defaultTime() {
-  const d = new Date();
-  d.setHours(21, 0, 0, 0);
-  return d;
+function defaultTimes(count: number): Date[] {
+  return (DEFAULT_TIMES[count] ?? []).map(([hour, minute]) => {
+    const d = new Date();
+    d.setHours(hour, minute, 0, 0);
+    return d;
+  });
 }
 
 function addDays(date: Date, days: number) {
@@ -370,7 +370,8 @@ export default function AddMedication() {
   const [type, setType] = useState<MedicationType>("Tablet");
   const [dosage, setDosage] = useState("");
   const [frequency, setFrequency] = useState<Frequency>("Once daily");
-  const [time, setTime] = useState(defaultTime);
+  const [times, setTimes] = useState(() => defaultTimes(1));
+  const [saving, setSaving] = useState(false);
   const [startDate, setStartDate] = useState(() => new Date());
   const [endDate, setEndDate] = useState<Date | null>(null);
   const [instructions, setInstructions] = useState("");
@@ -379,7 +380,18 @@ export default function AddMedication() {
   const [refillThreshold, setRefillThreshold] = useState("");
 
   const unit = UNITS[type];
-  const canSave = name.trim().length > 0 && dosage.trim().length > 0;
+  const canSave = name.trim().length > 0 && dosage.trim().length > 0 && !saving;
+
+  const changeFrequency = (next: Frequency) => {
+    setFrequency(next);
+    // Keep the chosen times when the number of doses a day doesn't change.
+    if (timesPerDay(next) !== times.length) {
+      setTimes(defaultTimes(timesPerDay(next)));
+    }
+  };
+
+  const changeTime = (index: number, date: Date) =>
+    setTimes((current) => current.map((t, i) => (i === index ? date : t)));
 
   const goBack = () => {
     if (router.canGoBack()) router.back();
@@ -392,7 +404,8 @@ export default function AddMedication() {
     if (endDate && endDate < date) setEndDate(date);
   };
 
-  const handleSave = () => {
+  const handleSave = async () => {
+    if (saving) return;
     if (!canSave) {
       Alert.alert(
         "Missing details",
@@ -411,8 +424,47 @@ export default function AddMedication() {
       );
       return;
     }
-    // TODO: persist the medication once storage is wired up.
+    setSaving(true);
+    try {
+      addMedication({
+        name: name.trim(),
+        form: type,
+        dosage: dosage.trim(),
+        frequency,
+        times: times.map((t) => ({
+          hour: t.getHours(),
+          minute: t.getMinutes(),
+        })),
+        startDate: toDateKey(startDate),
+        endDate: endDate ? toDateKey(endDate) : null,
+        instructions: instructions.trim(),
+        clinician: clinician.trim(),
+        quantity: quantity ? Number(quantity) : null,
+        refillThreshold: refillThreshold ? Number(refillThreshold) : null,
+      });
+    } catch (error) {
+      console.warn("Could not save medication", error);
+      Alert.alert("Couldn't save", "Something went wrong. Please try again.");
+      setSaving(false);
+      return;
+    }
+
     goBack();
+
+    // Saving already rescheduled reminders if they're allowed; ask now if not.
+    if (times.length > 0) {
+      const allowed = await ensureNotificationPermission();
+      if (allowed) {
+        const resync = () => void syncReminders(getMedications());
+        resync();
+        void maybeRequestExactAlarms(resync);
+      } else {
+        Alert.alert(
+          "Reminders are off",
+          "Your medication was saved, but MediTrack can't remind you without notification permission. You can turn it on in Settings.",
+        );
+      }
+    }
   };
 
   return (
@@ -471,15 +523,28 @@ export default function AddMedication() {
             label="Frequency"
             value={frequency}
             options={FREQUENCIES}
-            onChange={setFrequency}
+            onChange={changeFrequency}
           />
 
-          <DateTimeField
-            label="Administration time"
-            mode="time"
-            value={time}
-            onChange={setTime}
-          />
+          {times.length === 0 ? (
+            <Text style={styles.note}>
+              As-needed medications don&apos;t get reminders.
+            </Text>
+          ) : (
+            times.map((t, index) => (
+              <DateTimeField
+                key={index}
+                label={
+                  times.length === 1
+                    ? "Administration time"
+                    : TIME_LABELS[index]
+                }
+                mode="time"
+                value={t}
+                onChange={(date) => changeTime(index, date)}
+              />
+            ))
+          )}
 
           <DateTimeField
             label="Start date"
@@ -668,6 +733,14 @@ const styles = StyleSheet.create({
   optionText: {
     color: theme.text.primary,
     fontSize: 15,
+  },
+  note: {
+    color: theme.text.secondary,
+    fontSize: 13,
+    lineHeight: 18,
+    marginTop: -4,
+    marginBottom: 14,
+    paddingHorizontal: 4,
   },
   disclaimer: {
     color: theme.text.secondary,
