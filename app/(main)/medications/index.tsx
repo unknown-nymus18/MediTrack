@@ -9,7 +9,7 @@ import {
   type MedicationStatus,
 } from "@/constants/mockData";
 import { Image } from "expo-image";
-import { router, type Href } from "expo-router";
+import { router } from "expo-router";
 import { useBottomTabBarHeight } from "expo-router/tabs";
 import { useMemo, useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
@@ -109,16 +109,6 @@ export default function Medications() {
 
   const header = (
     <View style={styles.header}>
-      <Pressable
-        onPress={() => router.navigate("/(main)" as Href)}
-        hitSlop={12}
-        style={styles.back}
-        accessibilityRole="link"
-        accessibilityLabel="Back to home"
-      >
-        <Text style={styles.backText}>‹ Back</Text>
-      </Pressable>
-
       <Text style={styles.title}>My medications</Text>
       <Text style={styles.subtitle}>Your routine, all in one place.</Text>
 

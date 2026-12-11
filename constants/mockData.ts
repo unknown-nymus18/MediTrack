@@ -142,3 +142,86 @@ export const mockMedications: Medication[] = [
     status: "discontinued",
   },
 ];
+
+// ---- Dose history -----------------------------------------------------------
+
+export type RecordStatus = "taken" | "skipped" | "missed";
+
+export type DoseRecord = {
+  id: string;
+  medicationId: string;
+  name: string;
+  strength: string;
+  scheduledAt: Date;
+  status: RecordStatus;
+  /** Set when the dose was taken or skipped; missed doses are never recorded. */
+  recordedAt?: Date;
+  recordedBy?: string;
+};
+
+const HISTORY_DAYS = 90;
+
+function parseTime(time: string): [number, number] {
+  const match = /^(\d{1,2}):(\d{2})\s*(AM|PM)$/i.exec(time.trim());
+  if (!match) return [0, 0];
+  let hour = Number(match[1]) % 12;
+  if (match[3].toUpperCase() === "PM") hour += 12;
+  return [hour, Number(match[2])];
+}
+
+/**
+ * Generates a deterministic dose history for the active medications, from
+ * HISTORY_DAYS ago up to `now`. Today only includes doses already due.
+ */
+export function getMockDoseHistory(now: Date = new Date()): DoseRecord[] {
+  const records: DoseRecord[] = [];
+  const active = mockMedications.filter((m) => m.status === "active");
+
+  for (let daysAgo = HISTORY_DAYS; daysAgo >= 0; daysAgo--) {
+    const day = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate() - daysAgo,
+    );
+
+    active.forEach((med, medIndex) => {
+      med.times.forEach((time, timeIndex) => {
+        const [hour, minute] = parseTime(time);
+        const scheduledAt = new Date(day);
+        scheduledAt.setHours(hour, minute, 0, 0);
+        if (scheduledAt > now) return;
+
+        // Mostly taken, with the odd skipped or missed dose for realism.
+        const seed = daysAgo * 7 + medIndex * 5 + timeIndex * 3;
+        const status: RecordStatus =
+          daysAgo === 0
+            ? "taken"
+            : seed % 19 === 4
+              ? "missed"
+              : seed % 23 === 9
+                ? "skipped"
+                : "taken";
+
+        const recordedAt =
+          status === "missed"
+            ? undefined
+            : new Date(
+                scheduledAt.getTime() + ((daysAgo + medIndex) % 9) * 60_000,
+              );
+
+        records.push({
+          id: `${med.id}-${scheduledAt.toISOString()}`,
+          medicationId: med.id,
+          name: med.name,
+          strength: med.strength,
+          scheduledAt,
+          status,
+          recordedAt,
+          recordedBy: status === "missed" ? undefined : mockUser.firstName,
+        });
+      });
+    });
+  }
+
+  return records;
+}

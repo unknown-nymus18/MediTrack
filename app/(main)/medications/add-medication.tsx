@@ -15,12 +15,15 @@ import {
   StyleSheet,
   Text,
   TextInput,
-  TouchableOpacity,
   View,
+  type TextInputProps,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 const theme = colors.light;
+
+// Same screen background as the Medications list (Figma "background" token).
+const SCREEN_BACKGROUND = "#F4F8FC";
 
 const MEDICATION_TYPES = [
   "Tablet",
@@ -32,6 +35,19 @@ const MEDICATION_TYPES = [
   "Drops",
   "Cream",
 ] as const;
+type MedicationType = (typeof MEDICATION_TYPES)[number];
+
+// Unit used for quantity / refill threshold, e.g. "30 tablets".
+const UNITS: Record<MedicationType, string> = {
+  Tablet: "tablets",
+  Capsule: "capsules",
+  Softgel: "softgels",
+  Liquid: "ml",
+  Injection: "doses",
+  Inhaler: "puffs",
+  Drops: "ml",
+  Cream: "applications",
+};
 
 const FREQUENCIES = [
   "Once daily",
@@ -41,6 +57,7 @@ const FREQUENCIES = [
   "Weekly",
   "As needed",
 ] as const;
+type Frequency = (typeof FREQUENCIES)[number];
 
 function formatTime(date: Date) {
   return date.toLocaleTimeString("en-US", {
@@ -59,22 +76,89 @@ function formatDate(date: Date) {
 
 function defaultTime() {
   const d = new Date();
-  d.setHours(9, 0, 0, 0);
+  d.setHours(21, 0, 0, 0);
   return d;
 }
 
+function addDays(date: Date, days: number) {
+  const d = new Date(date);
+  d.setDate(d.getDate() + days);
+  return d;
+}
+
+// ---- Field building blocks --------------------------------------------------
+
+type Marker = "required" | "optional" | "none";
+
 function FieldCard({
   label,
+  marker = "required",
   children,
 }: {
   label: string;
+  marker?: Marker;
   children: ReactNode;
 }) {
+  const suffix =
+    marker === "required" ? " *" : marker === "optional" ? " (optional)" : "";
   return (
     <View style={styles.field}>
-      <Text style={styles.label}>{label} *</Text>
+      <Text style={styles.label}>
+        {label}
+        {suffix}
+      </Text>
       {children}
     </View>
+  );
+}
+
+function TextField({
+  label,
+  marker,
+  ...input
+}: { label: string; marker?: Marker } & TextInputProps) {
+  return (
+    <FieldCard label={label} marker={marker}>
+      <TextInput
+        placeholderTextColor={theme.text.secondary}
+        style={[styles.input, input.multiline && styles.multiline]}
+        accessibilityLabel={label}
+        {...input}
+      />
+    </FieldCard>
+  );
+}
+
+/** Number input followed by a unit, e.g. "30 tablets". */
+function QuantityField({
+  label,
+  value,
+  unit,
+  onChange,
+  placeholder,
+}: {
+  label: string;
+  value: string;
+  unit: string;
+  onChange: (value: string) => void;
+  placeholder: string;
+}) {
+  return (
+    <FieldCard label={label} marker="optional">
+      <View style={styles.inlineRow}>
+        <TextInput
+          value={value}
+          onChangeText={(t) => onChange(t.replace(/[^0-9]/g, ""))}
+          placeholder={placeholder}
+          placeholderTextColor={theme.text.secondary}
+          keyboardType="number-pad"
+          style={[styles.input, styles.quantityInput]}
+          accessibilityLabel={label}
+          maxLength={4}
+        />
+        {value.length > 0 && <Text style={styles.value}>{unit}</Text>}
+      </View>
+    </FieldCard>
   );
 }
 
@@ -95,14 +179,16 @@ function SelectField<T extends string>({
     <FieldCard label={label}>
       <Pressable
         onPress={() => setOpen((o) => !o)}
-        style={styles.selectRow}
+        style={styles.inlineRow}
+        hitSlop={8}
         accessibilityRole="button"
+        accessibilityLabel={`${label}: ${value}`}
         accessibilityState={{ expanded: open }}
       >
         <Text style={styles.value}>{value}</Text>
         <Ionicons
           name={open ? "chevron-up" : "chevron-down"}
-          size={14}
+          size={13}
           color={theme.text.primary}
         />
       </Pressable>
@@ -118,6 +204,8 @@ function SelectField<T extends string>({
                   setOpen(false);
                 }}
                 style={[styles.option, selected && styles.optionSelected]}
+                accessibilityRole="button"
+                accessibilityState={{ selected }}
               >
                 <Text style={styles.optionText}>{option}</Text>
                 {selected && (
@@ -136,6 +224,20 @@ function SelectField<T extends string>({
   );
 }
 
+function openAndroidPicker(
+  mode: "date" | "time",
+  value: Date,
+  onChange: (value: Date) => void,
+  minimumDate?: Date,
+) {
+  DateTimePickerAndroid.open({
+    value,
+    mode,
+    minimumDate,
+    onValueChange: (_, date) => onChange(date),
+  });
+}
+
 function DateTimeField({
   label,
   mode,
@@ -152,7 +254,7 @@ function DateTimeField({
   if (Platform.OS === "ios") {
     return (
       <FieldCard label={label}>
-        <View style={styles.selectRow}>
+        <View style={styles.spreadRow}>
           <Text style={styles.value}>{formatted}</Text>
           <DateTimePicker
             value={value}
@@ -170,13 +272,8 @@ function DateTimeField({
     <FieldCard label={label}>
       <Pressable
         accessibilityRole="button"
-        onPress={() =>
-          DateTimePickerAndroid.open({
-            value,
-            mode,
-            onValueChange: (_, date) => onChange(date),
-          })
-        }
+        accessibilityLabel={`${label}: ${formatted}`}
+        onPress={() => openAndroidPicker(mode, value, onChange)}
       >
         <Text style={styles.value}>{formatted}</Text>
       </Pressable>
@@ -184,16 +281,104 @@ function DateTimeField({
   );
 }
 
+/** End date that defaults to "Ongoing treatment" until the user picks one. */
+function EndDateField({
+  value,
+  minimumDate,
+  onChange,
+}: {
+  value: Date | null;
+  minimumDate: Date;
+  onChange: (value: Date | null) => void;
+}) {
+  const label = "End date";
+
+  if (value === null) {
+    const pick = () => {
+      const initial = addDays(minimumDate, 30);
+      if (Platform.OS === "ios") onChange(initial);
+      else openAndroidPicker("date", initial, onChange, minimumDate);
+    };
+    return (
+      <FieldCard label={label}>
+        <Pressable
+          onPress={pick}
+          style={styles.spreadRow}
+          accessibilityRole="button"
+          accessibilityLabel="End date: ongoing treatment. Tap to set an end date."
+        >
+          <Text style={styles.value}>Ongoing treatment</Text>
+          <Text style={styles.linkText}>Set date</Text>
+        </Pressable>
+      </FieldCard>
+    );
+  }
+
+  const clear = (
+    <Pressable
+      onPress={() => onChange(null)}
+      hitSlop={10}
+      accessibilityRole="button"
+      accessibilityLabel="Clear end date"
+    >
+      <Ionicons name="close-circle" size={20} color={theme.text.secondary} />
+    </Pressable>
+  );
+
+  return (
+    <FieldCard label={label}>
+      <View style={styles.spreadRow}>
+        {Platform.OS === "ios" ? (
+          <>
+            <Text style={styles.value}>{formatDate(value)}</Text>
+            <View style={styles.inlineRow}>
+              <DateTimePicker
+                value={value}
+                mode="date"
+                display="compact"
+                minimumDate={minimumDate}
+                accentColor={theme.accent.primary}
+                onValueChange={(_, date) => onChange(date)}
+              />
+              {clear}
+            </View>
+          </>
+        ) : (
+          <>
+            <Pressable
+              onPress={() =>
+                openAndroidPicker("date", value, onChange, minimumDate)
+              }
+              accessibilityRole="button"
+              accessibilityLabel={`End date: ${formatDate(value)}`}
+            >
+              <Text style={styles.value}>{formatDate(value)}</Text>
+            </Pressable>
+            {clear}
+          </>
+        )}
+      </View>
+    </FieldCard>
+  );
+}
+
+// ---- Screen -----------------------------------------------------------------
+
 export default function AddMedication() {
   const tabBarHeight = useBottomTabBarHeight();
   const [name, setName] = useState("");
-  const [type, setType] = useState<(typeof MEDICATION_TYPES)[number]>("Tablet");
+  const [type, setType] = useState<MedicationType>("Tablet");
   const [dosage, setDosage] = useState("");
-  const [frequency, setFrequency] =
-    useState<(typeof FREQUENCIES)[number]>("Once daily");
+  const [frequency, setFrequency] = useState<Frequency>("Once daily");
   const [time, setTime] = useState(defaultTime);
   const [startDate, setStartDate] = useState(() => new Date());
+  const [endDate, setEndDate] = useState<Date | null>(null);
+  const [instructions, setInstructions] = useState("");
+  const [clinician, setClinician] = useState("");
+  const [quantity, setQuantity] = useState("");
+  const [refillThreshold, setRefillThreshold] = useState("");
 
+  const unit = UNITS[type];
   const canSave = name.trim().length > 0 && dosage.trim().length > 0;
 
   const goBack = () => {
@@ -201,11 +386,28 @@ export default function AddMedication() {
     else router.replace("/medications" as Href);
   };
 
+  const changeStartDate = (date: Date) => {
+    setStartDate(date);
+    // Keep the end date after the start date.
+    if (endDate && endDate < date) setEndDate(date);
+  };
+
   const handleSave = () => {
     if (!canSave) {
       Alert.alert(
         "Missing details",
         "Please enter the medication name and dosage instructions.",
+      );
+      return;
+    }
+    if (
+      quantity &&
+      refillThreshold &&
+      Number(refillThreshold) > Number(quantity)
+    ) {
+      Alert.alert(
+        "Check refill threshold",
+        "The refill threshold can't be more than the quantity you have.",
       );
       return;
     }
@@ -221,13 +423,19 @@ export default function AddMedication() {
       >
         <ScrollView
           contentContainerStyle={[
-          styles.content,
-          { paddingBottom: tabBarHeight + 32 },
-        ]}
+            styles.content,
+            { paddingBottom: tabBarHeight + 24 },
+          ]}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
         >
-          <Pressable onPress={goBack} hitSlop={8} style={styles.back}>
+          <Pressable
+            onPress={goBack}
+            hitSlop={8}
+            style={styles.back}
+            accessibilityRole="button"
+            accessibilityLabel="Back"
+          >
             <Text style={styles.backText}>‹ Back</Text>
           </Pressable>
 
@@ -236,17 +444,14 @@ export default function AddMedication() {
             Enter the instructions on your prescription.
           </Text>
 
-          <FieldCard label="Medication name">
-            <TextInput
-              value={name}
-              onChangeText={setName}
-              placeholder="e.g. Atorvastatin"
-              placeholderTextColor={theme.text.secondary}
-              style={styles.input}
-              autoCapitalize="words"
-              returnKeyType="next"
-            />
-          </FieldCard>
+          <TextField
+            label="Medication name"
+            value={name}
+            onChangeText={setName}
+            placeholder="e.g. Atorvastatin"
+            autoCapitalize="words"
+            returnKeyType="next"
+          />
 
           <SelectField
             label="Medication type"
@@ -255,15 +460,12 @@ export default function AddMedication() {
             onChange={setType}
           />
 
-          <FieldCard label="Dosage instructions">
-            <TextInput
-              value={dosage}
-              onChangeText={setDosage}
-              placeholder="e.g. 10 mg · Take 1 tablet"
-              placeholderTextColor={theme.text.secondary}
-              style={styles.input}
-            />
-          </FieldCard>
+          <TextField
+            label="Dosage instructions"
+            value={dosage}
+            onChangeText={setDosage}
+            placeholder={`e.g. 10 mg · Take 1 ${type.toLowerCase()}`}
+          />
 
           <SelectField
             label="Frequency"
@@ -283,16 +485,79 @@ export default function AddMedication() {
             label="Start date"
             mode="date"
             value={startDate}
-            onChange={setStartDate}
+            onChange={changeStartDate}
           />
 
-          <TouchableOpacity
-            style={[styles.saveButton, !canSave && styles.saveButtonDisabled]}
-            activeOpacity={0.8}
+          <EndDateField
+            value={endDate}
+            minimumDate={startDate}
+            onChange={setEndDate}
+          />
+
+          <TextField
+            label="Additional instructions"
+            marker="none"
+            value={instructions}
+            onChangeText={setInstructions}
+            placeholder="e.g. Take in the evening."
+            multiline
+          />
+
+          <TextField
+            label="Prescribing clinician"
+            marker="optional"
+            value={clinician}
+            onChangeText={setClinician}
+            placeholder="e.g. Dr. Sarah Patel"
+            autoCapitalize="words"
+          />
+
+          <QuantityField
+            label="Quantity"
+            value={quantity}
+            unit={unit}
+            onChange={setQuantity}
+            placeholder={`e.g. 30 ${unit}`}
+          />
+
+          <QuantityField
+            label="Refill threshold"
+            value={refillThreshold}
+            unit={unit}
+            onChange={setRefillThreshold}
+            placeholder={`e.g. 7 ${unit}`}
+          />
+
+          <Text style={styles.disclaimer}>
+            Follow your prescribed instructions. MediTrack does not recommend or
+            change doses.
+          </Text>
+
+          <Pressable
             onPress={handleSave}
+            style={({ pressed }) => [
+              styles.button,
+              styles.saveButton,
+              !canSave && styles.disabled,
+              pressed && styles.pressed,
+            ]}
+            accessibilityRole="button"
+            accessibilityState={{ disabled: !canSave }}
           >
-            <Text style={styles.saveText}>Save medication</Text>
-          </TouchableOpacity>
+            <Text style={styles.saveText}>Save Medication</Text>
+          </Pressable>
+
+          <Pressable
+            onPress={goBack}
+            style={({ pressed }) => [
+              styles.button,
+              styles.cancelButton,
+              pressed && styles.pressed,
+            ]}
+            accessibilityRole="button"
+          >
+            <Text style={styles.cancelText}>Cancel</Text>
+          </Pressable>
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
@@ -305,7 +570,7 @@ const styles = StyleSheet.create({
   },
   container: {
     flex: 1,
-    backgroundColor: theme.background,
+    backgroundColor: SCREEN_BACKGROUND,
   },
   content: {
     paddingHorizontal: 20,
@@ -353,13 +618,32 @@ const styles = StyleSheet.create({
     color: theme.text.primary,
     fontSize: 16,
     paddingVertical: 4,
+    paddingHorizontal: 0,
+  },
+  multiline: {
+    minHeight: 44,
+    textAlignVertical: "top",
+  },
+  quantityInput: {
+    minWidth: 24,
   },
   value: {
     color: theme.text.primary,
     fontSize: 16,
     paddingVertical: 4,
   },
-  selectRow: {
+  linkText: {
+    color: theme.text.link,
+    fontSize: 14,
+    fontWeight: "600",
+  },
+  inlineRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    alignSelf: "flex-start",
+    gap: 6,
+  },
+  spreadRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
@@ -385,20 +669,40 @@ const styles = StyleSheet.create({
     color: theme.text.primary,
     fontSize: 15,
   },
-  saveButton: {
+  disclaimer: {
+    color: theme.text.secondary,
+    fontSize: 12,
+    lineHeight: 17,
+    marginTop: 2,
+    marginBottom: 18,
+  },
+  button: {
     height: 50,
     borderRadius: 14,
-    backgroundColor: theme.accent.primary,
     alignItems: "center",
     justifyContent: "center",
-    marginTop: 10,
   },
-  saveButtonDisabled: {
+  saveButton: {
+    backgroundColor: theme.accent.primary,
+    marginBottom: 12,
+  },
+  cancelButton: {
+    backgroundColor: theme.surface.subtle,
+  },
+  disabled: {
     opacity: 0.5,
+  },
+  pressed: {
+    opacity: 0.85,
   },
   saveText: {
     color: theme.text.onAccent,
     fontSize: 16,
     fontWeight: "700",
+  },
+  cancelText: {
+    color: theme.text.primary,
+    fontSize: 16,
+    fontWeight: "600",
   },
 });
