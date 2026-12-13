@@ -2,7 +2,6 @@ import { colors } from "@/constants/Colors";
 import { mockUser } from "@/constants/mockData";
 import {
   getDoseStatus,
-  recordDose,
   useDoseLogs,
   useNow,
   type DoseLog,
@@ -17,31 +16,24 @@ import {
   getStatus,
   setDiscontinued,
   splitDosage,
-  startOfDay,
   UNITS,
   updateMedication,
   useMedication,
   type Medication,
   type ScheduledDose,
 } from "@/lib/medications";
-import {
-  ensureNotificationPermission,
-  hasNotificationPermission,
-} from "@/lib/reminders";
 import { Image } from "expo-image";
 import { router, useLocalSearchParams, type Href } from "expo-router";
 import { useBottomTabBarHeight } from "expo-router/tabs";
 import { useMemo, useState } from "react";
 import {
   Alert,
-  Linking,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
-  type AlertButton,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
@@ -56,7 +48,6 @@ const lh = (fontSize: number) => Math.round(fontSize * LINE_HEIGHT * 100) / 100;
 
 const ACTIVITY_DAYS = 14;
 const ACTIVITY_LIMIT = 5;
-const UPCOMING_DAYS = 14;
 
 type RecentDose = {
   dose: ScheduledDose;
@@ -83,19 +74,6 @@ function formatActivityDay(date: Date) {
   return date.toLocaleDateString("en-US", {
     weekday: "long",
     month: "long",
-    day: "numeric",
-  });
-}
-
-function formatReminderDay(at: Date, now: Date) {
-  const diff = Math.round(
-    (startOfDay(at).getTime() - startOfDay(now).getTime()) / 86_400_000,
-  );
-  if (diff === 0) return "Today";
-  if (diff === 1) return "Tomorrow";
-  return at.toLocaleDateString("en-US", {
-    weekday: "long",
-    month: "short",
     day: "numeric",
   });
 }
@@ -252,55 +230,8 @@ export default function MedicationDetails() {
     medication.quantity !== null ||
     medication.refillThreshold !== null;
 
-  const openReminder = async () => {
-    // Next scheduled dose, and a dose of today's that still needs recording.
-    let next: ScheduledDose | undefined;
-    let pending: ScheduledDose | undefined;
-    for (let i = 0; i <= UPCOMING_DAYS && !next; i++) {
-      for (const dose of getDosesForDay([medication], addDays(now, i))) {
-        const status = getDoseStatus(dose, logs, now);
-        if (i === 0 && (status === "due" || status === "missed")) {
-          pending = dose;
-        }
-        if (status === "upcoming") {
-          next = dose;
-          break;
-        }
-      }
-    }
-
-    const allowed = await hasNotificationPermission();
-    const message = [
-      next
-        ? `Next reminder: ${formatReminderDay(next.at, now)} at ${formatDoseTime(next.time)}.`
-        : "There are no upcoming reminders for this medication.",
-      !allowed && next ? "Notifications are turned off." : "",
-    ]
-      .filter(Boolean)
-      .join("\n");
-
-    const buttons: AlertButton[] = [];
-    if (pending) {
-      const dose = pending;
-      buttons.push({
-        text: `Mark ${formatDoseTime(dose.time)} dose taken`,
-        onPress: () => recordDose(dose, "taken"),
-      });
-    }
-    if (!allowed && next) {
-      buttons.push({
-        text: "Turn on reminders",
-        onPress: async () => {
-          if (!(await ensureNotificationPermission())) {
-            void Linking.openSettings();
-          }
-        },
-      });
-    }
-    buttons.push({ text: "Close", style: "cancel" });
-
-    Alert.alert(medication.name, message, buttons);
-  };
+  const openReminder = () =>
+    router.push({ pathname: "/reminder", params: { id: medication.id } });
 
   const toggleDiscontinued = () => {
     if (!isActive && medication.discontinuedAt === null) {

@@ -1,7 +1,7 @@
 import { getMedications, onMedicationsChange } from "@/lib/medications";
 import {
   configureNotifications,
-  medicationIdFrom,
+  reminderTargetFrom,
   syncReminders,
 } from "@/lib/reminders";
 import * as Notifications from "expo-notifications";
@@ -31,7 +31,7 @@ function useReminderSync() {
   }, []);
 }
 
-/** Opens the medication when a reminder is tapped (also from a cold start). */
+/** Opens the reminder screen when a reminder is tapped (also from a cold start). */
 function useReminderTaps() {
   const response = Notifications.useLastNotificationResponse();
 
@@ -42,12 +42,9 @@ function useReminderTaps() {
     ) {
       return;
     }
-    const id = medicationIdFrom(response);
-    if (!id) return;
-    router.push({
-      pathname: "/medications/medication-details",
-      params: { id },
-    });
+    const target = reminderTargetFrom(response);
+    if (!target) return;
+    router.push({ pathname: "/reminder", params: target });
     void Notifications.clearLastNotificationResponseAsync();
   }, [response]);
 }
@@ -60,6 +57,7 @@ export default function RootView() {
     <Stack screenOptions={{ headerShown: false }}>
       <Stack.Screen name="index" options={{ headerShown: false }} />
       <Stack.Screen name="(first-time)" options={{ headerShown: false }} />
+      <Stack.Screen name="reminder" options={{ headerShown: false }} />
     </Stack>
   );
 }

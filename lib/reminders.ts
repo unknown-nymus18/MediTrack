@@ -7,8 +7,11 @@ import {
   getStatus,
   isScheduledOn,
   startOfDay,
+  toDateKey,
+  toTimeKey,
   type Frequency,
   type Medication,
+  type ScheduledDose,
 } from "./medications";
 
 /**
@@ -30,6 +33,9 @@ const WINDOW_DAYS = 14;
 // iOS keeps at most 64 pending local notifications per app; stay below it.
 const MAX_SCHEDULED = 60;
 const EXACT_ALARM_ASKED_KEY = "exactAlarmPromptShown";
+/** "Remind me later" reminders use this identifier prefix plus the dose key. */
+const SNOOZE_PREFIX = "snooze:";
+export const SNOOZE_MINUTES = 15;
 
 const isSupported = Platform.OS === "ios" || Platform.OS === "android";
 
@@ -133,6 +139,10 @@ export async function maybeRequestExactAlarms(onGranted: () => void) {
 
 type Planned = {
   medication: Medication;
+  /** "HH:MM" of the dose the reminder is for. */
+  timeKey: string;
+  /** Only known for one-off reminders; repeating ones use the delivery day. */
+  dateKey?: string;
   trigger: Notifications.NotificationTriggerInput;
   /** Used to keep the soonest one-off reminders when over the limit. */
   at?: number;
@@ -155,6 +165,7 @@ function plan(medications: Medication[], now: Date): Planned[] {
       for (const { hour, minute } of medication.times) {
         repeating.push({
           medication,
+          timeKey: toTimeKey({ hour, minute }),
           trigger: {
             type: Notifications.SchedulableTriggerInputTypes.DAILY,
             hour,
@@ -170,6 +181,7 @@ function plan(medications: Medication[], now: Date): Planned[] {
       for (const { hour, minute } of medication.times) {
         repeating.push({
           medication,
+          timeKey: toTimeKey({ hour, minute }),
           trigger: {
             type: Notifications.SchedulableTriggerInputTypes.WEEKLY,
             weekday: start.getDay() + 1, // 1 = Sunday
@@ -192,6 +204,8 @@ function plan(medications: Medication[], now: Date): Planned[] {
         if (at <= now) continue;
         oneOff.push({
           medication,
+          timeKey: toTimeKey({ hour, minute }),
+          dateKey: toDateKey(day),
           at: at.getTime(),
           trigger: {
             type: Notifications.SchedulableTriggerInputTypes.DATE,
@@ -207,8 +221,16 @@ function plan(medications: Medication[], now: Date): Planned[] {
   return [...repeating, ...oneOff].slice(0, MAX_SCHEDULED);
 }
 
+/** What a reminder carries so a tap can open its dose. */
+type ReminderData = {
+  medicationId: string;
+  timeKey: string;
+  dateKey?: string;
+};
+
 function contentFor(
   medication: Medication,
+  data: ReminderData,
 ): Notifications.NotificationContentInput {
   const details = [medication.dosage, medication.instructions]
     .map((s) => s.trim())
@@ -217,7 +239,7 @@ function contentFor(
   return {
     title: `Time for ${medication.name}`,
     body: details || `Take your ${medication.form.toLowerCase()}.`,
-    data: { medicationId: medication.id },
+    data,
     sound: true,
   };
 }
@@ -235,14 +257,45 @@ export function syncReminders(medications: Medication[]): Promise<void> {
   queue = queue
     .then(async () => {
       if (!isSupported) return;
-      await Notifications.cancelAllScheduledNotificationsAsync();
+      const now = new Date();
+      // Keep "remind me later" reminders whose medication is still active.
+      const active = new Set(
+        medications
+          .filter((m) => getStatus(m, now) === "active")
+          .map((m) => m.id),
+      );
+      const scheduled =
+        await Notifications.getAllScheduledNotificationsAsync();
+      let snoozes = 0;
+      for (const request of scheduled) {
+        const id = request.content.data?.medicationId;
+        const keep =
+          request.identifier.startsWith(SNOOZE_PREFIX) &&
+          typeof id === "string" &&
+          active.has(id);
+        if (keep) snoozes++;
+        else {
+          await Notifications.cancelScheduledNotificationAsync(
+            request.identifier,
+          );
+        }
+      }
+
       const permission = await Notifications.getPermissionsAsync();
       if (!isGranted(permission)) return;
       await ensureChannel();
 
-      for (const { medication, trigger } of plan(medications, new Date())) {
+      const planned = plan(medications, now).slice(
+        0,
+        Math.max(0, MAX_SCHEDULED - snoozes),
+      );
+      for (const { medication, timeKey, dateKey, trigger } of planned) {
         await Notifications.scheduleNotificationAsync({
-          content: contentFor(medication),
+          content: contentFor(medication, {
+            medicationId: medication.id,
+            timeKey,
+            ...(dateKey ? { dateKey } : {}),
+          }),
           trigger,
         });
       }
@@ -253,10 +306,59 @@ export function syncReminders(medications: Medication[]): Promise<void> {
   return queue;
 }
 
-/** Medication id carried by a reminder, if the notification is one. */
-export function medicationIdFrom(
+// ---- Snooze -----------------------------------------------------------------
+
+const snoozeId = (dose: ScheduledDose) => SNOOZE_PREFIX + dose.key;
+
+/**
+ * Reminds about the dose again in SNOOZE_MINUTES. Returns false when
+ * notifications aren't allowed (after asking).
+ */
+export async function snoozeReminder(dose: ScheduledDose): Promise<boolean> {
+  if (!(await ensureNotificationPermission())) return false;
+  await Notifications.scheduleNotificationAsync({
+    // Same identifier: snoozing twice replaces the earlier one.
+    identifier: snoozeId(dose),
+    content: contentFor(dose.medication, {
+      medicationId: dose.medication.id,
+      timeKey: dose.timeKey,
+      dateKey: dose.dateKey,
+    }),
+    trigger: {
+      type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,
+      seconds: SNOOZE_MINUTES * 60,
+      channelId: CHANNEL_ID,
+    },
+  });
+  return true;
+}
+
+/** Drops a pending "remind me later" once the dose has been recorded. */
+export function cancelSnooze(dose: ScheduledDose): Promise<void> {
+  if (!isSupported) return Promise.resolve();
+  return Notifications.cancelScheduledNotificationAsync(snoozeId(dose)).catch(
+    () => {},
+  );
+}
+
+// ---- Taps -------------------------------------------------------------------
+
+export type ReminderTarget = { id: string; date: string; time?: string };
+
+/** The dose a tapped reminder is about, if the notification is one. */
+export function reminderTargetFrom(
   response: Notifications.NotificationResponse,
-): string | undefined {
-  const id = response.notification.request.content.data?.medicationId;
-  return typeof id === "string" ? id : undefined;
+): ReminderTarget | undefined {
+  const data = response.notification.request.content.data ?? {};
+  const { medicationId, timeKey, dateKey } = data;
+  if (typeof medicationId !== "string") return undefined;
+  return {
+    id: medicationId,
+    // Repeating reminders don't know their day: it's the day they went off.
+    date:
+      typeof dateKey === "string"
+        ? dateKey
+        : toDateKey(new Date(response.notification.date)),
+    time: typeof timeKey === "string" ? timeKey : undefined,
+  };
 }

@@ -1,6 +1,12 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { db } from "./db";
-import type { ScheduledDose } from "./medications";
+import {
+  addDays,
+  fromDateKey,
+  getDosesForDay,
+  type Medication,
+  type ScheduledDose,
+} from "./medications";
 
 /**
  * Records of scheduled doses the user marked as taken or skipped.
@@ -126,4 +132,39 @@ export function useNow(intervalMs = 60_000): Date {
     return () => clearInterval(id);
   }, [intervalMs]);
   return now;
+}
+
+const LOOKAHEAD_DAYS = 14;
+
+/**
+ * The dose a reminder is about. With a day and time (from a notification),
+ * that exact dose. Otherwise the most useful one to act on: today's due dose,
+ * then today's latest missed dose, then the next upcoming dose.
+ */
+export function findReminderDose(
+  medication: Medication,
+  logs: Map<string, DoseLog>,
+  now: Date,
+  target?: { dateKey?: string; timeKey?: string },
+): ScheduledDose | undefined {
+  if (target?.dateKey && target.timeKey) {
+    return getDosesForDay([medication], fromDateKey(target.dateKey)).find(
+      (dose) => dose.timeKey === target.timeKey,
+    );
+  }
+
+  const today = getDosesForDay([medication], now);
+  const statusOf = (dose: ScheduledDose) => getDoseStatus(dose, logs, now);
+  const due = today.find((dose) => statusOf(dose) === "due");
+  if (due) return due;
+  const missed = today.filter((dose) => statusOf(dose) === "missed").pop();
+  if (missed) return missed;
+
+  for (let i = 0; i <= LOOKAHEAD_DAYS; i++) {
+    const next = getDosesForDay([medication], addDays(now, i)).find(
+      (dose) => statusOf(dose) === "upcoming",
+    );
+    if (next) return next;
+  }
+  return undefined;
 }
