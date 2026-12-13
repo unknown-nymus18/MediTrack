@@ -6,12 +6,13 @@ import {
   StyleSheet,
   View,
   type LayoutChangeEvent,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
 } from "react-native";
 import Animated, {
   Extrapolation,
   interpolate,
   useAnimatedReaction,
-  useAnimatedScrollHandler,
   useAnimatedStyle,
   useSharedValue,
   withSpring,
@@ -63,8 +64,12 @@ export type MorphingFabController = {
   viewport: SharedValue<{ width: number; height: number }>;
   bottomOffset: number;
   horizontalInset: number;
-  /** Pass to the list's onScroll (list must be Animated.FlatList/ScrollView). */
-  scrollHandler: ReturnType<typeof useAnimatedScrollHandler>;
+  /**
+   * Pass to the list's onScroll. Deliberately a plain JS handler: the worklet
+   * handler from useAnimatedScrollHandler never received events from
+   * Animated.FlatList, so scrollY stayed 0 and the FAB never expanded.
+   */
+  scrollHandler: (e: NativeSyntheticEvent<NativeScrollEvent>) => void;
   /** Pass to the list's onLayout. */
   onLayout: (e: LayoutChangeEvent) => void;
   /** Pass to the list's onContentSizeChange. */
@@ -84,9 +89,18 @@ export function useMorphingFab({
   const contentHeight = useSharedValue(0);
   const viewport = useSharedValue({ width: 0, height: 0 });
 
-  const scrollHandler = useAnimatedScrollHandler((e) => {
-    scrollY.value = e.contentOffset.y;
-  });
+  const scrollHandler = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+    scrollY.value = contentOffset.y;
+    // Take the sizes from the same event so all three values agree.
+    contentHeight.value = contentSize.height;
+    if (viewport.value.height !== layoutMeasurement.height) {
+      viewport.value = {
+        width: layoutMeasurement.width,
+        height: layoutMeasurement.height,
+      };
+    }
+  };
 
   // Decide the state on the UI thread whenever scroll, content size or
   // viewport size changes, and spring towards it.
